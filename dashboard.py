@@ -359,7 +359,8 @@ mode = st.radio(
     [
         "Single Well Assessment",
         "Decline Curve Simulation",
-        "Historical Field Data Upload"
+        "Historical Field Data Upload",
+        "Research-Based Field Validation"
     ],
     horizontal=True
 )
@@ -949,8 +950,516 @@ elif mode == "Historical Field Data Upload":
             )
 
 
+
 # ==================================================
-# 8. FOOTER
+# 8. RESEARCH-BASED FIELD VALIDATION
+# ==================================================
+
+elif mode == "Research-Based Field Validation":
+
+    st.header("Research-Based Field Validation")
+    st.write(
+        "Evaluate individual published gas-well observations against "
+        "Turner and Coleman critical-velocity predictions. This mode is "
+        "separate from historical time-series analysis: it does not require "
+        "time_days and does not perform decline-curve fitting."
+    )
+
+    st.info(
+        "Upload one row per published well observation. Preserve the "
+        "paper's observed loading classification. Missing physical inputs "
+        "must remain missing unless you explicitly provide a documented "
+        "fallback assumption below."
+    )
+
+    validation_template = pd.DataFrame(columns=[
+        "well_id",
+        "gas_rate_mmscfd",
+        "observed_status",
+        "wellbore_pressure_mpa",
+        "wellbore_temperature_c",
+        "flowing_pressure_psia",
+        "temperature_f",
+        "z_factor",
+        "gas_specific_gravity",
+        "tubing_id_in",
+        "liquid_density_lbm_ft3",
+        "surface_tension_dynes_cm"
+    ])
+
+    st.download_button(
+        "Download Research Validation CSV Template",
+        data=validation_template.to_csv(index=False),
+        file_name="research_field_validation_template.csv",
+        mime="text/csv"
+    )
+
+    st.markdown(
+        """
+        **Required columns**
+        - `well_id`
+        - `gas_rate_mmscfd`
+        - `observed_status`
+
+        **Optional measured/source-reported columns**
+        - `wellbore_pressure_mpa` or `flowing_pressure_psia`
+        - `wellbore_temperature_c` or `temperature_f`
+        - `z_factor`
+        - `gas_specific_gravity`
+        - `tubing_id_in`
+        - `liquid_density_lbm_ft3`
+        - `surface_tension_dynes_cm`
+
+        Use one pressure/temperature pair from the same location. For
+        Abhulimen et al. (2023), the paper labels these as wellbore pressure
+        and wellbore temperature; do not relabel them as bottomhole readings
+        unless the paper explicitly establishes that location.
+        """
+    )
+
+    validation_file = st.file_uploader(
+        "Upload research field observations",
+        type=["csv"],
+        key="research_validation_upload"
+    )
+
+    if validation_file is not None:
+
+        try:
+            field = pd.read_csv(validation_file)
+            field.columns = field.columns.str.strip().str.lower()
+
+            # Accept a few common aliases without changing the source file.
+            aliases = {
+                "well": "well_id",
+                "well_no": "well_id",
+                "well_number": "well_id",
+                "gas_rate_mmscfd_conditional": "gas_rate_mmscfd",
+                "gas_rate_mmscf_day": "gas_rate_mmscfd",
+                "observed_loading_status": "observed_status",
+                "loading_status": "observed_status",
+                "wellbore_pressure_mpa": "wellbore_pressure_mpa",
+                "wellbore_temperature_c": "wellbore_temperature_c",
+                "temperature_c": "wellbore_temperature_c",
+                "pressure_mpa": "wellbore_pressure_mpa",
+                "pressure_psia": "flowing_pressure_psia",
+                "tubing_internal_diameter_in": "tubing_id_in",
+                "tubing_diameter_in": "tubing_id_in",
+                "gas_sg": "gas_specific_gravity"
+            }
+
+            rename_map = {
+                old: new for old, new in aliases.items()
+                if old in field.columns and new not in field.columns
+            }
+            field = field.rename(columns=rename_map)
+
+            required = ["well_id", "gas_rate_mmscfd", "observed_status"]
+            missing = [c for c in required if c not in field.columns]
+
+            if missing:
+                st.error(
+                    "Missing required validation columns: "
+                    + ", ".join(missing)
+                )
+                st.caption(
+                    "This validation mode uses well observations, not "
+                    "the historical-upload columns time_days and "
+                    "gas_rate_mmscfd alone."
+                )
+            else:
+                numeric_columns = [
+                    "gas_rate_mmscfd",
+                    "wellbore_pressure_mpa",
+                    "wellbore_temperature_c",
+                    "flowing_pressure_psia",
+                    "temperature_f",
+                    "z_factor",
+                    "gas_specific_gravity",
+                    "tubing_id_in",
+                    "liquid_density_lbm_ft3",
+                    "surface_tension_dynes_cm"
+                ]
+
+                for col in numeric_columns:
+                    if col in field.columns:
+                        field[col] = pd.to_numeric(field[col], errors="coerce")
+
+                st.subheader("Uploaded field observations")
+                st.dataframe(field, use_container_width=True, hide_index=True)
+
+                st.subheader("Pressure interpretation")
+                pressure_basis = st.radio(
+                    "Basis of pressure values reported in MPa",
+                    ["Absolute pressure (MPa)", "Gauge pressure (MPa)"],
+                    horizontal=True,
+                    help=(
+                        "Choose this only after checking the paper's "
+                        "definition. Gauge pressure is converted to absolute "
+                        "pressure by adding 0.101325 MPa."
+                    )
+                )
+
+                st.subheader("Handling unavailable parameters")
+                use_fallbacks = st.checkbox(
+                    "Use explicitly entered common assumptions for missing "
+                    "well properties",
+                    value=False
+                )
+
+                if use_fallbacks:
+                    st.warning(
+                        "Fallback values are assumptions, not measurements "
+                        "from the research paper. They will be identified "
+                        "as assumed in the results."
+                    )
+                    fallback_pressure = st.number_input(
+                        "Fallback flowing pressure (psia)",
+                        min_value=1.0, value=1000.0,
+                        key="validation_fallback_pressure"
+                    )
+                    fallback_temperature = st.number_input(
+                        "Fallback flowing temperature (°F)",
+                        min_value=-458.0, value=float(temperature),
+                        key="validation_fallback_temperature"
+                    )
+                    fallback_z = st.number_input(
+                        "Fallback Z-factor",
+                        min_value=0.01, value=float(z_factor),
+                        key="validation_fallback_z"
+                    )
+                    fallback_sg = st.number_input(
+                        "Fallback gas specific gravity",
+                        min_value=0.01, value=float(gas_sg),
+                        key="validation_fallback_sg"
+                    )
+                    fallback_tubing = st.number_input(
+                        "Fallback tubing internal diameter (in.)",
+                        min_value=0.1, value=float(tubing_diameter),
+                        key="validation_fallback_tubing"
+                    )
+                    fallback_liquid_density = st.number_input(
+                        "Fallback liquid density (lbm/ft³)",
+                        min_value=0.01, value=float(liquid_density),
+                        key="validation_fallback_liquid_density"
+                    )
+                    fallback_surface_tension = st.number_input(
+                        "Fallback surface tension (dynes/cm)",
+                        min_value=0.01, value=float(surface_tension),
+                        key="validation_fallback_surface_tension"
+                    )
+                else:
+                    st.info(
+                        "Only rows with all required calculation inputs "
+                        "will be evaluated. Missing values will not be "
+                        "silently replaced by sidebar defaults."
+                    )
+
+                status_choice = st.selectbox(
+                    "How should transitional 'about to load' observations "
+                    "be treated in binary scoring?",
+                    [
+                        "Count as at-risk (positive)",
+                        "Exclude transitional observations from scoring"
+                    ]
+                )
+
+                if st.button(
+                    "RUN FIELD VALIDATION",
+                    type="primary",
+                    key="run_research_validation"
+                ):
+
+                    evaluated = []
+                    skipped = []
+
+                    for idx, row in field.iterrows():
+                        well_id = str(row["well_id"])
+                        status = str(row["observed_status"]).strip().lower()
+
+                        # Read measured pressure; convert MPa to psia if needed.
+                        pressure_value = np.nan
+                        pressure_source = "missing"
+
+                        if (
+                            "flowing_pressure_psia" in field.columns
+                            and pd.notna(row.get("flowing_pressure_psia"))
+                        ):
+                            pressure_value = float(row["flowing_pressure_psia"])
+                            pressure_source = "source-reported psia"
+
+                        elif (
+                            "wellbore_pressure_mpa" in field.columns
+                            and pd.notna(row.get("wellbore_pressure_mpa"))
+                        ):
+                            p_mpa = float(row["wellbore_pressure_mpa"])
+                            if pressure_basis == "Gauge pressure (MPa)":
+                                p_mpa += 0.101325
+                            pressure_value = p_mpa * 145.0377377
+                            pressure_source = (
+                                "source-reported MPa converted to psia "
+                                f"({pressure_basis.lower()})"
+                            )
+
+                        temp_value = np.nan
+                        temp_source = "missing"
+
+                        if (
+                            "temperature_f" in field.columns
+                            and pd.notna(row.get("temperature_f"))
+                        ):
+                            temp_value = float(row["temperature_f"])
+                            temp_source = "source-reported °F"
+                        elif (
+                            "wellbore_temperature_c" in field.columns
+                            and pd.notna(row.get("wellbore_temperature_c"))
+                        ):
+                            temp_value = (
+                                float(row["wellbore_temperature_c"]) * 9.0 / 5.0
+                                + 32.0
+                            )
+                            temp_source = "source-reported °C converted to °F"
+
+                        def get_value(column, fallback=None):
+                            if column in field.columns and pd.notna(row.get(column)):
+                                return float(row[column]), "source-reported"
+                            if use_fallbacks and fallback is not None:
+                                return float(fallback), "assumed fallback"
+                            return np.nan, "missing"
+
+                        z_value, z_source = get_value("z_factor", fallback_z if use_fallbacks else None)
+                        sg_value, sg_source = get_value(
+                            "gas_specific_gravity",
+                            fallback_sg if use_fallbacks else None
+                        )
+                        tubing_value, tubing_source = get_value(
+                            "tubing_id_in",
+                            fallback_tubing if use_fallbacks else None
+                        )
+                        liquid_value, liquid_source = get_value(
+                            "liquid_density_lbm_ft3",
+                            fallback_liquid_density if use_fallbacks else None
+                        )
+                        tension_value, tension_source = get_value(
+                            "surface_tension_dynes_cm",
+                            fallback_surface_tension if use_fallbacks else None
+                        )
+
+                        if use_fallbacks:
+                            if not np.isfinite(pressure_value):
+                                pressure_value = fallback_pressure
+                                pressure_source = "assumed fallback"
+                            if not np.isfinite(temp_value):
+                                temp_value = fallback_temperature
+                                temp_source = "assumed fallback"
+
+                        needed = {
+                            "gas_rate_mmscfd": row["gas_rate_mmscfd"],
+                            "pressure_psia": pressure_value,
+                            "temperature_f": temp_value,
+                            "z_factor": z_value,
+                            "gas_specific_gravity": sg_value,
+                            "tubing_id_in": tubing_value,
+                            "liquid_density_lbm_ft3": liquid_value,
+                            "surface_tension_dynes_cm": tension_value
+                        }
+
+                        invalid = [
+                            name for name, value in needed.items()
+                            if pd.isna(value) or not np.isfinite(value)
+                        ]
+
+                        if invalid:
+                            skipped.append({
+                                "well_id": well_id,
+                                "reason": "Missing: " + ", ".join(invalid)
+                            })
+                            continue
+
+                        if (
+                            needed["gas_rate_mmscfd"] <= 0
+                            or pressure_value <= 0
+                            or temp_value <= -459.67
+                            or z_value <= 0
+                            or sg_value <= 0
+                            or tubing_value <= 0
+                            or liquid_value <= 0
+                            or tension_value <= 0
+                        ):
+                            skipped.append({
+                                "well_id": well_id,
+                                "reason": "One or more physical inputs are non-positive or invalid"
+                            })
+                            continue
+
+                        # Calculate using each well's values, not the global
+                        # sidebar values, by passing explicit parameters.
+                        result = calculate_liquid_loading(
+                            gas_rate=float(row["gas_rate_mmscfd"]),
+                            flowing_pressure=float(pressure_value),
+                            flowing_temperature_f=float(temp_value),
+                            gas_specific_gravity=float(sg_value),
+                            z_factor=float(z_value),
+                            liquid_density=float(liquid_value),
+                            surface_tension=float(tension_value),
+                            tubing_diameter=float(tubing_value),
+                            standard_pressure=standard_pressure,
+                            standard_temperature_f=standard_temperature,
+                            standard_z=standard_z
+                        )
+
+                        if "unloaded" in status:
+                            actual_status = "unloaded"
+                        elif any(
+                            token in status for token in
+                            ["loaded", "load-up", "load up", "near loading", "about to load"]
+                        ):
+                            actual_status = "at_risk"
+                        else:
+                            actual_status = "unknown"
+
+                        evaluated.append({
+                            "Well ID": well_id,
+                            "Gas rate (MMSCFD)": float(row["gas_rate_mmscfd"]),
+                            "Observed status": row["observed_status"],
+                            "Observed binary class": actual_status,
+                            "Pressure (psia)": pressure_value,
+                            "Pressure source": pressure_source,
+                            "Temperature (°F)": temp_value,
+                            "Temperature source": temp_source,
+                            "Z-factor": z_value,
+                            "Z source": z_source,
+                            "Gas SG": sg_value,
+                            "Gas SG source": sg_source,
+                            "Tubing ID (in.)": tubing_value,
+                            "Tubing source": tubing_source,
+                            "Liquid density (lbm/ft³)": liquid_value,
+                            "Surface tension (dynes/cm)": tension_value,
+                            "actual_velocity": result["actual_velocity"],
+                            "turner_velocity": result["turner_velocity"],
+                            "coleman_velocity": result["coleman_velocity"],
+                            "Turner prediction": (
+                                "at_risk"
+                                if result["actual_velocity"] < result["turner_velocity"]
+                                else "unloaded"
+                            ),
+                            "Coleman prediction": (
+                                "at_risk"
+                                if result["actual_velocity"] < result["coleman_velocity"]
+                                else "unloaded"
+                            )
+                        })
+
+                    if evaluated:
+                        results_validation = pd.DataFrame(evaluated)
+
+                        # Score only observations with an interpretable
+                        # published status.
+                        scored = results_validation[
+                            results_validation["Observed binary class"] != "unknown"
+                        ].copy()
+
+                        if status_choice.startswith("Exclude"):
+                            transitional = scored["Observed status"].astype(str).str.lower().str.contains(
+                                "about to load|near loading|near load"
+                            )
+                            scored = scored[~transitional]
+
+                        st.success(
+                            f"Calculated predictions for {len(results_validation)} "
+                            f"of {len(field)} uploaded well observations."
+                        )
+
+                        if skipped:
+                            st.warning(
+                                f"{len(skipped)} well(s) were not evaluated "
+                                "because required physical inputs were missing "
+                                "or invalid."
+                            )
+                            st.dataframe(
+                                pd.DataFrame(skipped),
+                                use_container_width=True,
+                                hide_index=True
+                            )
+
+                        st.subheader("Velocity comparison")
+                        st.dataframe(
+                            results_validation[[
+                                "Well ID", "Observed status",
+                                "actual_velocity", "turner_velocity",
+                                "coleman_velocity", "Turner prediction",
+                                "Coleman prediction"
+                            ]].round(4),
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                        st.subheader("Field classification comparison")
+
+                        def show_scores(prediction_col, label):
+                            if scored.empty:
+                                st.info(
+                                    "No observations available for binary "
+                                    "scoring after applying the selected status rule."
+                                )
+                                return
+
+                            y_true = scored["Observed binary class"]
+                            y_pred = scored[prediction_col]
+
+                            tp = int(((y_true == "at_risk") & (y_pred == "at_risk")).sum())
+                            tn = int(((y_true == "unloaded") & (y_pred == "unloaded")).sum())
+                            fp = int(((y_true == "unloaded") & (y_pred == "at_risk")).sum())
+                            fn = int(((y_true == "at_risk") & (y_pred == "unloaded")).sum())
+                            accuracy = (tp + tn) / len(scored) * 100
+
+                            st.markdown(f"**{label}**")
+                            m1, m2, m3 = st.columns(3)
+                            m1.metric("Accuracy", f"{accuracy:.1f}%")
+                            m2.metric("True at-risk", tp)
+                            m3.metric("Correct unloaded", tn)
+
+                            confusion = pd.DataFrame(
+                                [[tn, fp], [fn, tp]],
+                                index=["Observed unloaded", "Observed at-risk"],
+                                columns=["Predicted unloaded", "Predicted at-risk"]
+                            )
+                            st.dataframe(confusion, use_container_width=True)
+
+                        score1, score2 = st.columns(2)
+                        with score1:
+                            show_scores("Turner prediction", "Turner correlation")
+                        with score2:
+                            show_scores("Coleman prediction", "Coleman correlation")
+
+                        st.caption(
+                            "This is a screening comparison, not proof of "
+                            "causation. Accuracy depends on the selected "
+                            "transitional-status rule and on the quality and "
+                            "completeness of the input properties."
+                        )
+
+                        st.subheader("Download validation results")
+                        st.download_button(
+                            "Download field validation results",
+                            data=results_validation.to_csv(index=False),
+                            file_name="research_field_validation_results.csv",
+                            mime="text/csv"
+                        )
+
+                    else:
+                        st.error(
+                            "No wells could be evaluated. Check the missing "
+                            "parameter report and provide measured values or "
+                            "explicitly documented assumptions."
+                        )
+
+        except Exception as error:
+            st.error(f"Unable to process research field data: {error}")
+
+
+# ==================================================
+# 9. FOOTER
 # ==================================================
 
 st.divider()
